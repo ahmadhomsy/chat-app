@@ -1,5 +1,6 @@
 import * as functions from 'firebase-functions';
 import * as admin from 'firebase-admin';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import {
   commitUserPresenceTransaction,
   parseEventTimestamp,
@@ -43,12 +44,12 @@ export const onUserStatusChanged = functions
     const liveConnectionsSnapshot = await rtdb.ref(`status/${userId}/connections`).once('value');
     const isOnline = liveConnectionsSnapshot.exists() && liveConnectionsSnapshot.numChildren() > 0;
 
-    let lastSeenTimestamp: admin.firestore.Timestamp | admin.firestore.FieldValue = admin.firestore.FieldValue.serverTimestamp();
+    let lastSeenTimestamp: Timestamp | FieldValue = FieldValue.serverTimestamp();
     if (!isOnline) {
       const lastSeenSnapshot = await rtdb.ref(`status/${userId}/lastSeen`).once('value');
       const lastSeenVal = lastSeenSnapshot.val();
       if (typeof lastSeenVal === 'number') {
-        lastSeenTimestamp = admin.firestore.Timestamp.fromMillis(lastSeenVal);
+        lastSeenTimestamp = Timestamp.fromMillis(lastSeenVal);
       }
     }
 

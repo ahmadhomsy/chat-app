@@ -1,5 +1,6 @@
 import * as functions from 'firebase-functions';
 import * as admin from 'firebase-admin';
+import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import {
   CONVERSATION_BATCH_SIZE,
   FCM_TOKEN_DELETE_BATCH_SIZE,
@@ -44,8 +45,8 @@ export const onUserDeleted = functions
       await progressRef.set(
         {
           terminalError: `Exceeded max retry duration (${eventAgeMs}ms)`,
-          failedAt: admin.firestore.FieldValue.serverTimestamp(),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          failedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
@@ -77,7 +78,7 @@ export const onUserDeleted = functions
       }
 
       await progressRef.set(
-        { fcmTokensCleaned: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+        { fcmTokensCleaned: true, updatedAt: FieldValue.serverTimestamp() },
         { merge: true }
       );
     }
@@ -89,7 +90,7 @@ export const onUserDeleted = functions
       functions.logger.info(`Stage 2: Deleting private user document for ${uid}`);
       await firestore.collection('users').doc(uid).delete();
       await progressRef.set(
-        { userDocCleaned: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+        { userDocCleaned: true, updatedAt: FieldValue.serverTimestamp() },
         { merge: true }
       );
     }
@@ -101,7 +102,7 @@ export const onUserDeleted = functions
       functions.logger.info(`Stage 3: Deleting public user document for ${uid}`);
       await firestore.collection('public_users').doc(uid).delete();
       await progressRef.set(
-        { publicUserDocCleaned: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+        { publicUserDocCleaned: true, updatedAt: FieldValue.serverTimestamp() },
         { merge: true }
       );
     }
@@ -120,7 +121,7 @@ export const onUserDeleted = functions
 
       // Reached only if deletion succeeded or was a safe not-found (404) no-op
       await progressRef.set(
-        { avatarsCleaned: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+        { avatarsCleaned: true, updatedAt: FieldValue.serverTimestamp() },
         { merge: true }
       );
     }
@@ -132,7 +133,7 @@ export const onUserDeleted = functions
       functions.logger.info(`Stage 5: Deleting RTDB presence nodes for user ${uid}`);
       await database.ref(`status/${uid}`).remove();
       await progressRef.set(
-        { rtdbCleaned: true, updatedAt: admin.firestore.FieldValue.serverTimestamp() },
+        { rtdbCleaned: true, updatedAt: FieldValue.serverTimestamp() },
         { merge: true }
       );
     }
@@ -160,7 +161,7 @@ export const onUserDeleted = functions
         let query = firestore
           .collection('conversations')
           .where('participantIds', 'array-contains', uid)
-          .orderBy(admin.firestore.FieldPath.documentId())
+          .orderBy(FieldPath.documentId())
           .limit(CONVERSATION_BATCH_SIZE);
 
         if (lastDoc) {
@@ -183,7 +184,7 @@ export const onUserDeleted = functions
             [`participants.${uid}.name`]: 'Deleted Account',
             [`participants.${uid}.photoUrl`]: null,
             [`participants.${uid}.isOnline`]: false,
-            [`lastReadAtByUser.${uid}`]: admin.firestore.FieldValue.delete(),
+            [`lastReadAtByUser.${uid}`]: FieldValue.delete(),
           };
 
           // Admin succession logic for group conversations
@@ -202,7 +203,7 @@ export const onUserDeleted = functions
           await progressRef.set(
             {
               lastProcessedConversationId: lastDoc.id,
-              updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              updatedAt: FieldValue.serverTimestamp(),
             },
             { merge: true }
           );
@@ -218,8 +219,8 @@ export const onUserDeleted = functions
         {
           conversationsAnonymized: true,
           completed: true,
-          completedAt: admin.firestore.FieldValue.serverTimestamp(),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          completedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
         },
         { merge: true }
       );
