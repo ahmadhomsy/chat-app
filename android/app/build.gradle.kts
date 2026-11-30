@@ -78,10 +78,9 @@ tasks.configureEach {
             val devGoogleServices = file("src/development/google-services.json")
             if (!devGoogleServices.exists()) {
                 throw GradleException(
-                    "Missing development credentials: android/app/src/development/google-services.json is required for development flavor to prevent fallback to Production."
+                    "Missing development credentials: android/app/src/development/google-services.json is required for development flavor to prevent fallback to Production. Run powershell ./tool/generate_development_google_services.ps1 to generate it."
                 )
             }
         }
     }
 }
-

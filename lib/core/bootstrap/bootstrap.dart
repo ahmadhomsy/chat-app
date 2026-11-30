@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:bloc/bloc.dart';
+import 'package:chat_app/core/helpers/bloc_obs.dart';
 import 'package:chat_app/core/services/notification_service.dart';
 import 'package:chat_app/core/services/presence_service.dart';
 import 'package:chat_app/firebase_options.dart';
@@ -11,13 +13,105 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 
 class Bootstrap {
   static const String productionProjectId = 'chat-app-28ac0';
   static const String stagingProjectId = 'study-buddy-54266';
   static const String demoProjectId = 'demo-chatup';
+
+  /// Resolves the local Firebase Emulator host address.
+  ///
+  /// Expected behavior:
+  /// 1. Android Virtual Device with no override: defaults to '10.0.2.2'.
+  /// 2. Physical Android device via USB ADB Reverse: uses '127.0.0.1' when
+  ///    explicitly supplied via `FIREBASE_EMULATOR_HOST` dart-define or [overrideHost].
+  /// 3. Windows desktop / other platforms: defaults to 'localhost'.
+  /// 4. Rejects unsupported, empty, malformed, or production/staging overrides.
+  static String resolveEmulatorHost({
+    String? overrideHost,
+    TargetPlatform? platform,
+    bool? isWeb,
+  }) {
+    final effectivePlatform = platform ?? defaultTargetPlatform;
+    final effectiveIsWeb = isWeb ?? kIsWeb;
+    final rawOverride =
+        overrideHost ??
+        (const bool.hasEnvironment('FIREBASE_EMULATOR_HOST')
+            ? const String.fromEnvironment('FIREBASE_EMULATOR_HOST')
+            : null);
+
+    if (rawOverride != null) {
+      final trimmed = rawOverride.trim();
+      if (trimmed.isEmpty) {
+        throw StateError(
+          'FATAL: FIREBASE_EMULATOR_HOST was provided but is empty. '
+          'Provide a valid local IP/host (e.g. 127.0.0.1 for physical device with adb reverse, or 10.0.2.2 for AVD).',
+        );
+      }
+      _validateEmulatorHost(trimmed);
+      return trimmed;
+    }
+
+    if (effectivePlatform == TargetPlatform.android && !effectiveIsWeb) {
+      return '10.0.2.2';
+    }
+    return 'localhost';
+  }
+
+  static void _validateEmulatorHost(String host) {
+    if (host.isEmpty) {
+      throw StateError(
+        'FATAL: FIREBASE_EMULATOR_HOST cannot be empty. '
+        'Supply a valid local host such as 127.0.0.1 for adb reverse or 10.0.2.2 for AVD.',
+      );
+    }
+
+    if (host.contains('/') || host.contains(':')) {
+      throw StateError(
+        'FATAL: FIREBASE_EMULATOR_HOST "$host" is invalid. '
+        'Provide only the hostname or IP without scheme (http://) or port.',
+      );
+    }
+
+    final lower = host.toLowerCase();
+    if (lower == productionProjectId ||
+        lower == stagingProjectId ||
+        lower.contains('firebase') ||
+        lower.contains('google') ||
+        lower.contains('appspot')) {
+      throw StateError(
+        'FATAL: FIREBASE_EMULATOR_HOST cannot target production, staging, or cloud services ("$host"). '
+        'Failing closed to prevent connecting to cloud resources.',
+      );
+    }
+
+    // Must be localhost, a loopback/emulator IP, or valid private IPv4 address
+    final isKnownLocal =
+        lower == 'localhost' || lower == '127.0.0.1' || lower == '10.0.2.2';
+
+    if (!isKnownLocal) {
+      final ipv4Regex = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$');
+      final match = ipv4Regex.firstMatch(host);
+      if (match == null) {
+        throw StateError(
+          'FATAL: FIREBASE_EMULATOR_HOST "$host" is unsupported. '
+          'Must be a valid local host (e.g. 127.0.0.1, 10.0.2.2, localhost, or a local IPv4 address).',
+        );
+      }
+      for (var i = 1; i <= 4; i++) {
+        final octet = int.tryParse(match.group(i)!);
+        if (octet == null || octet < 0 || octet > 255) {
+          throw StateError(
+            'FATAL: FIREBASE_EMULATOR_HOST "$host" contains invalid IPv4 octets.',
+          );
+        }
+      }
+    }
+  }
 
   /// Validates that emulator and cloud environments are strictly segregated.
   /// Rejects production and staging options when useEmulators is true.
@@ -27,8 +121,7 @@ class Bootstrap {
     required bool useEmulators,
   }) {
     if (useEmulators) {
-      if (options.projectId == productionProjectId ||
-          options.projectId == stagingProjectId) {
+      if (options.projectId != demoProjectId) {
         throw StateError(
           'FATAL: Local emulators cannot be configured with ${options.projectId} options. '
           'Development emulator environment must target demo project ($demoProjectId) to prevent accidental cloud resource access or billing.',
@@ -43,9 +136,63 @@ class Bootstrap {
     }
   }
 
+  static Future<void> runWithSentry({
+    required String environment,
+    required Widget app,
+    FirebaseOptions? firebaseOptions,
+    bool useEmulators = false,
+    String? emulatorHost,
+  }) async {
+    // Local portfolio development / emulator mode must strictly skip Sentry telemetry
+    if (useEmulators || environment == 'development') {
+      WidgetsFlutterBinding.ensureInitialized();
+      await init(
+        firebaseOptions: firebaseOptions,
+        useEmulators: useEmulators,
+        emulatorHost: emulatorHost,
+      );
+      Bloc.observer = di.sl<MyBlocObserver>();
+      runApp(app);
+      return;
+    }
+
+    await SentryFlutter.init(
+      (options) {
+        options
+          ..dsn = const String.fromEnvironment(
+            'SENTRY_DSN',
+            defaultValue:
+                'https://db12f50d88fb737a2f87801a94d83323@o4512486795575296.ingest.de.sentry.io/4512486848331856',
+          )
+          ..environment = environment
+          ..sendDefaultPii = true
+          // Tracing: sample 100% locally/debug, 10% in production
+          ..tracesSampleRate = kDebugMode ? 1.0 : 0.1
+          // Session replay sampling
+          ..replay.onErrorSampleRate = 1.0
+          ..replay.sessionSampleRate = 0.1;
+      },
+      appRunner: () async {
+        WidgetsFlutterBinding.ensureInitialized();
+        await init(
+          firebaseOptions: firebaseOptions,
+          useEmulators: useEmulators,
+          emulatorHost: emulatorHost,
+        );
+        Bloc.observer = di.sl<MyBlocObserver>();
+        runApp(
+          SentryWidget(
+            child: app,
+          ),
+        );
+      },
+    );
+  }
+
   static Future<void> init({
     FirebaseOptions? firebaseOptions,
     bool useEmulators = false,
+    String? emulatorHost,
   }) async {
     final options =
         firebaseOptions ??
@@ -55,13 +202,26 @@ class Bootstrap {
 
     validateConfiguration(options: options, useEmulators: useEmulators);
 
+    // Pre-validate emulator host in emulator mode before initializing Firebase
+    if (useEmulators) {
+      resolveEmulatorHost(overrideHost: emulatorHost);
+    }
+
     await ScreenUtil.ensureScreenSize();
     await Firebase.initializeApp(
       options: options,
     );
 
+    // Verify initialized Firebase App project ID matches demo-chatup in emulator mode
     if (useEmulators) {
-      await _configureEmulators();
+      final initializedProjectId = Firebase.app().options.projectId;
+      if (initializedProjectId != demoProjectId) {
+        throw StateError(
+          'FATAL: Initialized Firebase app has project ID "$initializedProjectId", '
+          'expected "$demoProjectId". Failing closed.',
+        );
+      }
+      await configureEmulators(emulatorHost: emulatorHost);
     }
 
     await GetStorage.init();
@@ -80,29 +240,98 @@ class Bootstrap {
     }
   }
 
-  static Future<void> _configureEmulators() async {
-    final host = defaultTargetPlatform == TargetPlatform.android && !kIsWeb
-        ? '10.0.2.2'
-        : 'localhost';
+  /// Configures all five Firebase SDK clients to target the resolved local
+  /// emulator host.
+  ///
+  /// Explicitly passes `automaticHostMapping: false` to prevent FlutterFire's
+  /// Android helper from silently rewriting explicit hosts such as `127.0.0.1`
+  /// (used with USB `adb reverse`) back to `10.0.2.2`.
+  ///
+  /// Note: This configures local SDK emulator targets only and does not claim
+  /// or verify active network connectivity.
+  @visibleForTesting
+  static Future<void> configureEmulators({
+    String? emulatorHost,
+    TargetPlatform? platform,
+    bool? isWeb,
+    FirebaseAuth? auth,
+    FirebaseFirestore? firestore,
+    FirebaseDatabase? database,
+    FirebaseStorage? storage,
+    FirebaseFunctions? functions,
+  }) async {
+    final host = resolveEmulatorHost(
+      overrideHost: emulatorHost,
+      platform: platform,
+      isWeb: isWeb,
+    );
+    final authClient = auth ?? FirebaseAuth.instance;
+    final firestoreClient = firestore ?? FirebaseFirestore.instance;
+    final databaseClient = database ?? FirebaseDatabase.instance;
+    final storageClient = storage ?? FirebaseStorage.instance;
+    final functionsClient = functions ?? FirebaseFunctions.instance;
 
     try {
       debugPrint(
-        '[Bootstrap] Connecting to local Firebase Emulators at $host...',
+        '[Bootstrap] Configuring local Firebase Emulator SDK targets at $host '
+        '(automaticHostMapping: false)...',
       );
-      await FirebaseAuth.instance.useAuthEmulator(host, 9099);
-      FirebaseFirestore.instance.useFirestoreEmulator(host, 8080);
-      FirebaseDatabase.instance.useDatabaseEmulator(host, 9000);
-      await FirebaseStorage.instance.useStorageEmulator(host, 9199);
-      FirebaseFunctions.instance.useFunctionsEmulator(host, 5001);
       debugPrint(
-        '[Bootstrap] Successfully bound all Firebase clients to local Emulators.',
+        '[Bootstrap] Binding Auth Emulator client to $host:9099 '
+        '(automaticHostMapping: false)...',
+      );
+      await authClient.useAuthEmulator(
+        host,
+        9099,
+        automaticHostMapping: false,
+      );
+      debugPrint(
+        '[Bootstrap] Binding Firestore Emulator client to $host:8080 '
+        '(automaticHostMapping: false)...',
+      );
+      firestoreClient.useFirestoreEmulator(
+        host,
+        8080,
+        automaticHostMapping: false,
+      );
+      debugPrint(
+        '[Bootstrap] Binding Database Emulator client to $host:9000 '
+        '(automaticHostMapping: false)...',
+      );
+      databaseClient.useDatabaseEmulator(
+        host,
+        9000,
+        automaticHostMapping: false,
+      );
+      debugPrint(
+        '[Bootstrap] Binding Storage Emulator client to $host:9199 '
+        '(automaticHostMapping: false)...',
+      );
+      await storageClient.useStorageEmulator(
+        host,
+        9199,
+        automaticHostMapping: false,
+      );
+      debugPrint(
+        '[Bootstrap] Binding Functions Emulator client to $host:5001 '
+        '(automaticHostMapping: false)...',
+      );
+      functionsClient.useFunctionsEmulator(
+        host,
+        5001,
+        automaticHostMapping: false,
+      );
+      debugPrint(
+        '[Bootstrap] Configured all five Firebase SDK clients to target '
+        'emulator host $host (SDK configuration completed; network connectivity '
+        'not yet tested).',
       );
     } catch (e, stack) {
       debugPrint(
         '[Bootstrap] FATAL: Failed to configure Firebase Emulators: $e\n$stack',
       );
       throw StateError(
-        'FATAL: Development environment failed to bind to local Firebase Emulators: $e. '
+        'FATAL: Development environment failed to bind to local Firebase Emulators at $host: $e. '
         'Failing closed to prevent connecting to Production.',
       );
     }

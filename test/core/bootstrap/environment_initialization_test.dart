@@ -2,8 +2,181 @@ import 'package:chat_app/core/bootstrap/bootstrap.dart';
 import 'package:chat_app/firebase_options.dart';
 import 'package:chat_app/firebase_options_development.dart';
 import 'package:chat_app/firebase_options_staging.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_database/firebase_database.dart';
+import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _RecordedEmulatorBinding {
+  const _RecordedEmulatorBinding({
+    required this.service,
+    required this.rawHost,
+    required this.effectiveHostOnAndroid,
+    required this.port,
+    required this.automaticHostMapping,
+  });
+
+  final String service;
+  final String rawHost;
+  final String effectiveHostOnAndroid;
+  final int port;
+  final bool automaticHostMapping;
+}
+
+String _simulateAndroidFlutterFireHostMapping(
+  String host, {
+  required bool automaticHostMapping,
+}) {
+  if (automaticHostMapping && (host == 'localhost' || host == '127.0.0.1')) {
+    return '10.0.2.2';
+  }
+  return host;
+}
+
+class _FakeFirebaseAuth implements FirebaseAuth {
+  _FakeFirebaseAuth(this.recordings);
+  final List<_RecordedEmulatorBinding> recordings;
+
+  @override
+  Future<void> useAuthEmulator(
+    String host,
+    int port, {
+    bool automaticHostMapping = true,
+  }) async {
+    recordings.add(
+      _RecordedEmulatorBinding(
+        service: 'auth',
+        rawHost: host,
+        effectiveHostOnAndroid: _simulateAndroidFlutterFireHostMapping(
+          host,
+          automaticHostMapping: automaticHostMapping,
+        ),
+        port: port,
+        automaticHostMapping: automaticHostMapping,
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeFirebaseFirestore implements FirebaseFirestore {
+  _FakeFirebaseFirestore(this.recordings);
+  final List<_RecordedEmulatorBinding> recordings;
+
+  @override
+  void useFirestoreEmulator(
+    String host,
+    int port, {
+    bool sslEnabled = false,
+    bool automaticHostMapping = true,
+  }) {
+    recordings.add(
+      _RecordedEmulatorBinding(
+        service: 'firestore',
+        rawHost: host,
+        effectiveHostOnAndroid: _simulateAndroidFlutterFireHostMapping(
+          host,
+          automaticHostMapping: automaticHostMapping,
+        ),
+        port: port,
+        automaticHostMapping: automaticHostMapping,
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeFirebaseDatabase implements FirebaseDatabase {
+  _FakeFirebaseDatabase(this.recordings);
+  final List<_RecordedEmulatorBinding> recordings;
+
+  @override
+  void useDatabaseEmulator(
+    String host,
+    int port, {
+    bool automaticHostMapping = true,
+  }) {
+    recordings.add(
+      _RecordedEmulatorBinding(
+        service: 'database',
+        rawHost: host,
+        effectiveHostOnAndroid: _simulateAndroidFlutterFireHostMapping(
+          host,
+          automaticHostMapping: automaticHostMapping,
+        ),
+        port: port,
+        automaticHostMapping: automaticHostMapping,
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeFirebaseStorage implements FirebaseStorage {
+  _FakeFirebaseStorage(this.recordings);
+  final List<_RecordedEmulatorBinding> recordings;
+
+  @override
+  Future<void> useStorageEmulator(
+    String host,
+    int port, {
+    bool automaticHostMapping = true,
+  }) async {
+    recordings.add(
+      _RecordedEmulatorBinding(
+        service: 'storage',
+        rawHost: host,
+        effectiveHostOnAndroid: _simulateAndroidFlutterFireHostMapping(
+          host,
+          automaticHostMapping: automaticHostMapping,
+        ),
+        port: port,
+        automaticHostMapping: automaticHostMapping,
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeFirebaseFunctions implements FirebaseFunctions {
+  _FakeFirebaseFunctions(this.recordings);
+  final List<_RecordedEmulatorBinding> recordings;
+
+  @override
+  void useFunctionsEmulator(
+    String host,
+    int port, {
+    bool automaticHostMapping = true,
+  }) {
+    recordings.add(
+      _RecordedEmulatorBinding(
+        service: 'functions',
+        rawHost: host,
+        effectiveHostOnAndroid: _simulateAndroidFlutterFireHostMapping(
+          host,
+          automaticHostMapping: automaticHostMapping,
+        ),
+        port: port,
+        automaticHostMapping: automaticHostMapping,
+      ),
+    );
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   group('Environment Architecture & Isolation Tests', () {
@@ -235,5 +408,289 @@ void main() {
         );
       },
     );
+
+    group('Emulator Host Resolution & ADB Reverse Support Tests', () {
+      test('Android emulator default host remains 10.0.2.2', () {
+        final host = Bootstrap.resolveEmulatorHost(
+          platform: TargetPlatform.android,
+          isWeb: false,
+        );
+        expect(host, '10.0.2.2');
+      });
+
+      test('Physical Android override selects 127.0.0.1 for ADB Reverse', () {
+        final host = Bootstrap.resolveEmulatorHost(
+          overrideHost: '127.0.0.1',
+          platform: TargetPlatform.android,
+          isWeb: false,
+        );
+        expect(host, '127.0.0.1');
+      });
+
+      test('Windows desktop default host remains localhost', () {
+        final host = Bootstrap.resolveEmulatorHost(
+          platform: TargetPlatform.windows,
+          isWeb: false,
+        );
+        expect(host, 'localhost');
+      });
+
+      test('Web default host remains localhost', () {
+        final host = Bootstrap.resolveEmulatorHost(
+          platform: TargetPlatform.android,
+          isWeb: true,
+        );
+        expect(host, 'localhost');
+      });
+
+      test('Valid LAN IPv4 address is accepted as emulator host', () {
+        final host = Bootstrap.resolveEmulatorHost(
+          overrideHost: '192.168.1.100',
+          platform: TargetPlatform.android,
+          isWeb: false,
+        );
+        expect(host, '192.168.1.100');
+      });
+
+      test('Empty or whitespace emulator host override fails closed', () {
+        expect(
+          () => Bootstrap.resolveEmulatorHost(overrideHost: ''),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('is empty'),
+            ),
+          ),
+        );
+
+        expect(
+          () => Bootstrap.resolveEmulatorHost(overrideHost: '   '),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('is empty'),
+            ),
+          ),
+        );
+      });
+
+      test('Invalid emulator host overrides fail closed', () {
+        // Overrides with URL scheme
+        expect(
+          () => Bootstrap.resolveEmulatorHost(overrideHost: 'http://127.0.0.1'),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('without scheme'),
+            ),
+          ),
+        );
+
+        // Overrides with port
+        expect(
+          () => Bootstrap.resolveEmulatorHost(overrideHost: '127.0.0.1:8080'),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('or port'),
+            ),
+          ),
+        );
+
+        // Overrides targeting production or staging identifiers
+        expect(
+          () => Bootstrap.resolveEmulatorHost(
+            overrideHost: Bootstrap.productionProjectId,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('cannot target production'),
+            ),
+          ),
+        );
+
+        expect(
+          () => Bootstrap.resolveEmulatorHost(
+            overrideHost: Bootstrap.stagingProjectId,
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('cannot target production'),
+            ),
+          ),
+        );
+
+        // Cloud domain names
+        expect(
+          () => Bootstrap.resolveEmulatorHost(
+            overrideHost: 'firebase.googleapis.com',
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('cannot target production'),
+            ),
+          ),
+        );
+
+        // Arbitrary invalid hostnames
+        expect(
+          () => Bootstrap.resolveEmulatorHost(
+            overrideHost: 'invalid host name!',
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('is unsupported'),
+            ),
+          ),
+        );
+
+        // Invalid IPv4 octets (> 255)
+        expect(
+          () => Bootstrap.resolveEmulatorHost(
+            overrideHost: '300.1.1.1',
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              contains('invalid IPv4 octets'),
+            ),
+          ),
+        );
+      });
+    });
+
+    group('Firebase SDK Client Emulator Binding Tests', () {
+      test(
+        'Physical Android with 127.0.0.1 override passes 127.0.0.1 unchanged and disables automaticHostMapping on all 5 clients',
+        () async {
+          final recordings = <_RecordedEmulatorBinding>[];
+
+          await Bootstrap.configureEmulators(
+            emulatorHost: '127.0.0.1',
+            platform: TargetPlatform.android,
+            isWeb: false,
+            auth: _FakeFirebaseAuth(recordings),
+            firestore: _FakeFirebaseFirestore(recordings),
+            database: _FakeFirebaseDatabase(recordings),
+            storage: _FakeFirebaseStorage(recordings),
+            functions: _FakeFirebaseFunctions(recordings),
+          );
+
+          expect(recordings, hasLength(5));
+          expect(
+            recordings.map((r) => '${r.service}:${r.port}').toList(),
+            [
+              'auth:9099',
+              'firestore:8080',
+              'database:9000',
+              'storage:9199',
+              'functions:5001',
+            ],
+          );
+          for (final binding in recordings) {
+            expect(
+              binding.rawHost,
+              '127.0.0.1',
+              reason: '${binding.service} must receive 127.0.0.1 unchanged',
+            );
+            expect(
+              binding.automaticHostMapping,
+              isFalse,
+              reason:
+                  '${binding.service} must disable FlutterFire automaticHostMapping to prevent 10.0.2.2 rewrite',
+            );
+            expect(
+              binding.effectiveHostOnAndroid,
+              '127.0.0.1',
+              reason:
+                  '${binding.service} effective host on Android must stay 127.0.0.1',
+            );
+          }
+        },
+      );
+
+      test(
+        'AVD without override binds all 5 clients to 10.0.2.2 with automaticHostMapping disabled',
+        () async {
+          final recordings = <_RecordedEmulatorBinding>[];
+
+          await Bootstrap.configureEmulators(
+            platform: TargetPlatform.android,
+            isWeb: false,
+            auth: _FakeFirebaseAuth(recordings),
+            firestore: _FakeFirebaseFirestore(recordings),
+            database: _FakeFirebaseDatabase(recordings),
+            storage: _FakeFirebaseStorage(recordings),
+            functions: _FakeFirebaseFunctions(recordings),
+          );
+
+          expect(recordings, hasLength(5));
+          for (final binding in recordings) {
+            expect(binding.rawHost, '10.0.2.2');
+            expect(binding.effectiveHostOnAndroid, '10.0.2.2');
+            expect(binding.automaticHostMapping, isFalse);
+          }
+        },
+      );
+
+      test(
+        'Windows desktop without override binds all 5 clients to localhost unchanged',
+        () async {
+          final recordings = <_RecordedEmulatorBinding>[];
+
+          await Bootstrap.configureEmulators(
+            platform: TargetPlatform.windows,
+            isWeb: false,
+            auth: _FakeFirebaseAuth(recordings),
+            firestore: _FakeFirebaseFirestore(recordings),
+            database: _FakeFirebaseDatabase(recordings),
+            storage: _FakeFirebaseStorage(recordings),
+            functions: _FakeFirebaseFunctions(recordings),
+          );
+
+          expect(recordings, hasLength(5));
+          for (final binding in recordings) {
+            expect(binding.rawHost, 'localhost');
+            expect(binding.automaticHostMapping, isFalse);
+          }
+        },
+      );
+
+      test(
+        'Invalid emulator host fails closed before configuring any Firebase client',
+        () async {
+          final recordings = <_RecordedEmulatorBinding>[];
+
+          await expectLater(
+            Bootstrap.configureEmulators(
+              emulatorHost: 'http://127.0.0.1',
+              platform: TargetPlatform.android,
+              isWeb: false,
+              auth: _FakeFirebaseAuth(recordings),
+              firestore: _FakeFirebaseFirestore(recordings),
+              database: _FakeFirebaseDatabase(recordings),
+              storage: _FakeFirebaseStorage(recordings),
+              functions: _FakeFirebaseFunctions(recordings),
+            ),
+            throwsA(isA<StateError>()),
+          );
+
+          expect(recordings, isEmpty);
+        },
+      );
+    });
   });
 }
