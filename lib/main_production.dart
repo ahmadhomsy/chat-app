@@ -1,13 +1,9 @@
-import 'package:bloc/bloc.dart';
 import 'package:chat_app/app.dart';
 import 'package:chat_app/core/bootstrap/bootstrap.dart';
-import 'package:chat_app/core/helpers/bloc_obs.dart';
-import 'package:chat_app/injection_container.dart';
-import 'package:flutter/material.dart';
 
 void main() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  await Bootstrap.init();
-  Bloc.observer = sl<MyBlocObserver>();
-  runApp(const MyApp());
+  await Bootstrap.runWithSentry(
+    environment: 'production',
+    app: const MyApp(),
+  );
 }

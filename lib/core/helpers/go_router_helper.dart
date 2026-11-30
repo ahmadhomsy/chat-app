@@ -19,9 +19,13 @@ import 'package:chat_app/features/splash/presentation/pages/splash_page.dart';
 import 'package:chat_app/injection_container.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 
 final GoRouter router = GoRouter(
   initialLocation: '/splash',
+  observers: [
+    SentryNavigatorObserver(),
+  ],
   routes: [
     GoRoute(
       path: '/splash',
