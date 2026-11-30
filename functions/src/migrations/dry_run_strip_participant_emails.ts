@@ -1,4 +1,5 @@
 import * as admin from 'firebase-admin';
+import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 
 /**
  * ChatUp Migration Utility: Strip Legacy Participant Emails (Dry-Run Mode & Gated Execution)
@@ -42,7 +43,7 @@ export async function auditLegacyParticipantEmails(
 
   let query: admin.firestore.Query = firestore
     .collection('conversations')
-    .orderBy(admin.firestore.FieldPath.documentId())
+    .orderBy(FieldPath.documentId())
     .limit(batchSize);
 
   let hasMore = true;
@@ -74,7 +75,7 @@ export async function auditLegacyParticipantEmails(
           if (participant && typeof participant === 'object' && 'email' in participant) {
             docHasEmail = true;
             totalEmailsFound++;
-            updates[`participants.${uid}.email`] = admin.firestore.FieldValue.delete();
+            updates[`participants.${uid}.email`] = FieldValue.delete();
           }
         }
 

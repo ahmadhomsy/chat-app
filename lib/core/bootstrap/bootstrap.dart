@@ -89,27 +89,49 @@ class Bootstrap {
       );
     }
 
-    // Must be localhost, a loopback/emulator IP, or valid private IPv4 address
-    final isKnownLocal =
-        lower == 'localhost' || lower == '127.0.0.1' || lower == '10.0.2.2';
+    if (lower == 'localhost') {
+      return;
+    }
 
-    if (!isKnownLocal) {
-      final ipv4Regex = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$');
-      final match = ipv4Regex.firstMatch(host);
-      if (match == null) {
+    final ipv4Regex = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$');
+    final match = ipv4Regex.firstMatch(host);
+    if (match == null) {
+      throw StateError(
+        'FATAL: FIREBASE_EMULATOR_HOST "$host" is unsupported. '
+        'Must be localhost or a local/private IPv4 address '
+        '(127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16).',
+      );
+    }
+
+    final octets = <int>[];
+    for (var i = 1; i <= 4; i++) {
+      final part = match.group(i)!;
+      if (part.length > 1 && part.startsWith('0')) {
         throw StateError(
-          'FATAL: FIREBASE_EMULATOR_HOST "$host" is unsupported. '
-          'Must be a valid local host (e.g. 127.0.0.1, 10.0.2.2, localhost, or a local IPv4 address).',
+          'FATAL: FIREBASE_EMULATOR_HOST "$host" contains invalid IPv4 octets.',
         );
       }
-      for (var i = 1; i <= 4; i++) {
-        final octet = int.tryParse(match.group(i)!);
-        if (octet == null || octet < 0 || octet > 255) {
-          throw StateError(
-            'FATAL: FIREBASE_EMULATOR_HOST "$host" contains invalid IPv4 octets.',
-          );
-        }
+      final octet = int.tryParse(part);
+      if (octet == null || octet < 0 || octet > 255) {
+        throw StateError(
+          'FATAL: FIREBASE_EMULATOR_HOST "$host" contains invalid IPv4 octets.',
+        );
       }
+      octets.add(octet);
+    }
+
+    final first = octets[0];
+    final second = octets[1];
+    final isLoopback = first == 127;
+    final isPrivate10 = first == 10;
+    final isPrivate172 = first == 172 && second >= 16 && second <= 31;
+    final isPrivate192 = first == 192 && second == 168;
+
+    if (!isLoopback && !isPrivate10 && !isPrivate172 && !isPrivate192) {
+      throw StateError(
+        'FATAL: FIREBASE_EMULATOR_HOST "$host" is not an allowed local or private IPv4 address. '
+        'Only localhost, 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, and 192.168.0.0/16 are permitted.',
+      );
     }
   }
 
@@ -136,6 +158,40 @@ class Bootstrap {
     }
   }
 
+  @visibleForTesting
+  static bool shouldEnableSentry({
+    required String environment,
+    bool useEmulators = false,
+    FirebaseOptions? firebaseOptions,
+  }) {
+    if (useEmulators) return false;
+    if (environment.trim().toLowerCase() == 'development') return false;
+    if (firebaseOptions?.projectId == demoProjectId) return false;
+    return true;
+  }
+
+  @visibleForTesting
+  static void configureSentryOptions(
+    SentryFlutterOptions options, {
+    required String environment,
+    required bool isDebug,
+  }) {
+    options
+      ..dsn = const String.fromEnvironment(
+        'SENTRY_DSN',
+        defaultValue:
+            'https://db12f50d88fb737a2f87801a94d83323@o4512486795575296.ingest.de.sentry.io/4512486848331856',
+      )
+      ..environment = environment
+      // Keep default PII collection disabled to avoid leaking user emails, IPs, or chat metadata
+      ..sendDefaultPii = false
+      // Tracing: sample 100% locally/debug, 10% in production
+      ..tracesSampleRate = isDebug ? 1.0 : 0.1
+      // Session replay sampling
+      ..replay.onErrorSampleRate = 1.0
+      ..replay.sessionSampleRate = 0.1;
+  }
+
   static Future<void> runWithSentry({
     required String environment,
     required Widget app,
@@ -144,7 +200,11 @@ class Bootstrap {
     String? emulatorHost,
   }) async {
     // Local portfolio development / emulator mode must strictly skip Sentry telemetry
-    if (useEmulators || environment == 'development') {
+    if (!shouldEnableSentry(
+      environment: environment,
+      useEmulators: useEmulators,
+      firebaseOptions: firebaseOptions,
+    )) {
       WidgetsFlutterBinding.ensureInitialized();
       await init(
         firebaseOptions: firebaseOptions,
@@ -157,21 +217,11 @@ class Bootstrap {
     }
 
     await SentryFlutter.init(
-      (options) {
-        options
-          ..dsn = const String.fromEnvironment(
-            'SENTRY_DSN',
-            defaultValue:
-                'https://db12f50d88fb737a2f87801a94d83323@o4512486795575296.ingest.de.sentry.io/4512486848331856',
-          )
-          ..environment = environment
-          ..sendDefaultPii = true
-          // Tracing: sample 100% locally/debug, 10% in production
-          ..tracesSampleRate = kDebugMode ? 1.0 : 0.1
-          // Session replay sampling
-          ..replay.onErrorSampleRate = 1.0
-          ..replay.sessionSampleRate = 0.1;
-      },
+      (options) => configureSentryOptions(
+        options,
+        environment: environment,
+        isDebug: kDebugMode,
+      ),
       appRunner: () async {
         WidgetsFlutterBinding.ensureInitialized();
         await init(

@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 import {
   sanitizeSearchProfile,
   evaluateRollingRateLimit,
@@ -135,6 +136,8 @@ describe('Search Rate Limiting & Privacy Helpers Tests (Phase 4.2 Rolling Window
     }
 
     assert.strictEqual(storedDoc.timestamps.length, 15);
+    assert.ok(storedDoc.expiresAt instanceof Timestamp);
+    assert.deepStrictEqual(storedDoc.updatedAt, FieldValue.serverTimestamp());
 
     // 16th transaction must throw resource-exhausted
     await assert.rejects(

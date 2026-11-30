@@ -1,4 +1,5 @@
 import * as admin from 'firebase-admin';
+import { FieldValue, Timestamp } from 'firebase-admin/firestore';
 
 export const MAX_SEARCH_REQUESTS_PER_MINUTE = 15;
 export const RATE_LIMIT_WINDOW_MS = 60 * 1000;
@@ -73,14 +74,14 @@ export async function enforceSearchRateLimit(
     }
 
     // TTL set to 7 days from now
-    const expiresAt = admin.firestore.Timestamp.fromMillis(nowMs + 7 * 24 * 60 * 60 * 1000);
+    const expiresAt = Timestamp.fromMillis(nowMs + 7 * 24 * 60 * 60 * 1000);
 
     transaction.set(
       rateLimitRef,
       {
         timestamps: result.updatedTimestamps,
         expiresAt,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
       },
       { merge: true }
     );

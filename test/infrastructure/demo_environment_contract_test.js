@@ -107,4 +107,17 @@ describe('Local Demo Environment Isolation Contract Tests', () => {
     assert.ok(content.includes('Missing development credentials'), 'Must include development credentials check');
     assert.ok(content.includes('src/development/google-services.json'), 'Must check src/development/google-services.json existence');
   });
+
+  it('9. .github/workflows/ci.yaml runs emulator tests against demo-chatup and never production or staging', () => {
+    const ciPath = path.join(REPO_ROOT, '.github/workflows/ci.yaml');
+    assert.ok(fs.existsSync(ciPath), '.github/workflows/ci.yaml must exist');
+
+    const content = fs.readFileSync(ciPath, 'utf8');
+    assert.ok(
+      content.includes('--project demo-chatup') || content.includes('npm run test:emulators'),
+      'CI emulator tests must target demo-chatup'
+    );
+    assert.ok(!content.includes('--project chat-app-28ac0'), 'CI emulator tests must NOT target production chat-app-28ac0');
+    assert.ok(!content.includes('--project study-buddy-54266'), 'CI emulator tests must NOT target staging study-buddy-54266');
+  });
 });

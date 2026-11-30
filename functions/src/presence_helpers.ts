@@ -1,4 +1,5 @@
 import * as admin from 'firebase-admin';
+import { FieldValue } from 'firebase-admin/firestore';
 
 export interface PresenceCommitDecision {
   canCommit: boolean;
@@ -192,7 +193,7 @@ export async function commitUserPresenceTransaction(
       presenceLastEventTimeMs: incomingTimestamp.millis,
       presenceLastEventTimeMicros: Number(incomingTimestamp.micros),
       presenceLastEventTimeIso: incomingTimestamp.isoString,
-      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
     };
 
     if (!isOnline && lastSeenTimestamp) {

@@ -1,6 +1,6 @@
 # tool/generate_development_google_services.ps1
 # Generates the local-only development google-services.json from the committed template.
-# The generated file targets offline project 'demo-chatup' and remains ignored by Git.
+# The generated file targets offline project 'demo-chatup'.
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = Split-Path -Parent $scriptDir

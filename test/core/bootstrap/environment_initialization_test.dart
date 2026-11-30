@@ -10,6 +10,7 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sentry_flutter/sentry_flutter.dart';
 
 class _RecordedEmulatorBinding {
   const _RecordedEmulatorBinding({
@@ -452,6 +453,116 @@ void main() {
         expect(host, '192.168.1.100');
       });
 
+      test(
+        'Permits localhost, loopback (127.0.0.0/8), and private IPv4 ranges',
+        () {
+          const validHosts = [
+            'localhost',
+            '127.0.0.1',
+            '127.255.255.254',
+            '10.0.0.1',
+            '10.0.2.2',
+            '10.255.255.254',
+            '172.16.0.1',
+            '172.20.10.5',
+            '172.31.255.254',
+            '192.168.0.1',
+            '192.168.255.254',
+          ];
+
+          for (final candidate in validHosts) {
+            expect(
+              Bootstrap.resolveEmulatorHost(
+                overrideHost: candidate,
+                platform: TargetPlatform.android,
+                isWeb: false,
+              ),
+              candidate,
+              reason:
+                  'Expected $candidate to be accepted as local/private emulator host',
+            );
+          }
+        },
+      );
+
+      test(
+        'Rejects public, link-local, and out-of-range private IPv4 addresses',
+        () {
+          const rejectedPublicAndNonPrivateHosts = [
+            '8.8.8.8',
+            '1.1.1.1',
+            '172.15.255.255',
+            '172.15.0.1',
+            '172.32.0.1',
+            '172.32.255.255',
+            '169.254.169.254',
+            '169.254.1.1',
+            '192.167.1.1',
+            '192.169.1.1',
+            '11.0.0.1',
+            '0.0.0.0',
+            '224.0.0.1',
+          ];
+
+          for (final candidate in rejectedPublicAndNonPrivateHosts) {
+            expect(
+              () => Bootstrap.resolveEmulatorHost(overrideHost: candidate),
+              throwsA(
+                isA<StateError>().having(
+                  (e) => e.message,
+                  'message',
+                  contains('not an allowed local or private IPv4 address'),
+                ),
+              ),
+              reason: 'Expected $candidate to be rejected',
+            );
+          }
+        },
+      );
+
+      test('Rejects malformed IPv4 addresses and invalid octet formats', () {
+        const invalidOctetHosts = [
+          '300.1.1.1',
+          '192.168.256.1',
+          '010.0.0.1',
+          '127.00.0.1',
+        ];
+
+        for (final candidate in invalidOctetHosts) {
+          expect(
+            () => Bootstrap.resolveEmulatorHost(overrideHost: candidate),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('invalid IPv4 octets'),
+              ),
+            ),
+            reason: 'Expected $candidate to fail octet validation',
+          );
+        }
+
+        const unsupportedFormats = [
+          '192.168.1',
+          '192.168.1.1.1',
+          '192.168.-1.1',
+        ];
+
+        for (final candidate in unsupportedFormats) {
+          expect(
+            () => Bootstrap.resolveEmulatorHost(overrideHost: candidate),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('is unsupported'),
+              ),
+            ),
+            reason: 'Expected $candidate to be rejected as unsupported format',
+          );
+        }
+      });
+
       test('Empty or whitespace emulator host override fails closed', () {
         expect(
           () => Bootstrap.resolveEmulatorHost(overrideHost: ''),
@@ -689,6 +800,75 @@ void main() {
           );
 
           expect(recordings, isEmpty);
+        },
+      );
+    });
+
+    group('Sentry Privacy & Isolation Configuration Tests', () {
+      test(
+        'Sentry disables default PII transmission and configures sampling',
+        () {
+          final prodOptions = SentryFlutterOptions();
+          Bootstrap.configureSentryOptions(
+            prodOptions,
+            environment: 'production',
+            isDebug: false,
+          );
+
+          expect(prodOptions.environment, 'production');
+          expect(prodOptions.sendDefaultPii, isFalse);
+          expect(prodOptions.tracesSampleRate, 0.1);
+          expect(prodOptions.replay.onErrorSampleRate, 1.0);
+          expect(prodOptions.replay.sessionSampleRate, 0.1);
+
+          final debugOptions = SentryFlutterOptions();
+          Bootstrap.configureSentryOptions(
+            debugOptions,
+            environment: 'production',
+            isDebug: true,
+          );
+          expect(debugOptions.sendDefaultPii, isFalse);
+          expect(debugOptions.tracesSampleRate, 1.0);
+        },
+      );
+
+      test(
+        'Sentry stays strictly disabled for development and emulator runs',
+        () {
+          expect(
+            Bootstrap.shouldEnableSentry(
+              environment: 'development',
+              useEmulators: true,
+            ),
+            isFalse,
+          );
+          expect(
+            Bootstrap.shouldEnableSentry(
+              environment: 'development',
+            ),
+            isFalse,
+          );
+          expect(
+            Bootstrap.shouldEnableSentry(
+              environment: 'production',
+              useEmulators: true,
+            ),
+            isFalse,
+          );
+          expect(
+            Bootstrap.shouldEnableSentry(
+              environment: 'production',
+              firebaseOptions: DefaultFirebaseOptionsDevelopment.android,
+            ),
+            isFalse,
+          );
+          expect(
+            Bootstrap.shouldEnableSentry(
+              environment: 'production',
+              firebaseOptions: DefaultFirebaseOptions.android,
+            ),
+            isTrue,
+          );
         },
       );
     });
