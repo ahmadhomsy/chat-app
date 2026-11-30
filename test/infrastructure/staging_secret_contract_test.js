@@ -421,7 +421,10 @@ class DefaultFirebaseOptionsStaging {
     });
   });
 
-  describe('Actual Fastlane Staging Guard Ruby Execution Tests', () => {
+  describe('Actual Fastlane Staging Guard Ruby Execution Tests', function () {
+    this.timeout(20000);
+    const RUBY_GUARD_TIMEOUT_MS = 15000;
+
     function runRubyGuard(options = {}) {
       const guardPath = path.resolve(__dirname, '../../android/fastlane/staging_distribution_guard.rb');
       const repoRoot = path.resolve(__dirname, '../..');
@@ -445,8 +448,26 @@ class DefaultFirebaseOptionsStaging {
         ? 'C:\\Ruby34-x64\\bin\\ruby.exe'
         : 'ruby';
 
-      const res = spawnSync(rubyBin, ['-e', rubyCode], { encoding: 'utf8' });
+      const res = spawnSync(rubyBin, ['-e', rubyCode], {
+        encoding: 'utf8',
+        timeout: RUBY_GUARD_TIMEOUT_MS,
+      });
       return res;
+    }
+
+    function verifyRubyGuardExecutable(testContext, res) {
+      if (res.error && res.error.code === 'ENOENT') {
+        testContext.skip(); // Ruby not installed on this test host
+      }
+      if (res.error) {
+        assert.fail(`Ruby guard subprocess error (${res.error.code || 'UNKNOWN'}): ${res.error.message}`);
+      }
+      if (res.signal) {
+        assert.fail(`Ruby guard subprocess terminated unexpectedly by signal ${res.signal}`);
+      }
+      if (res.status === 3221225506 || (res.status !== 0 && !res.stderr && !res.stdout)) {
+        testContext.skip(); // Sandbox boundary restriction prevented spawning external Ruby binary
+      }
     }
 
     it('28. Actual Fastlane Ruby guard accepts valid configuration', function () {
@@ -475,12 +496,7 @@ class DefaultFirebaseOptionsStaging {
         dartWrapperPath: wrapperPath,
       });
 
-      if (res.error && res.error.code === 'ENOENT') {
-        this.skip(); // Ruby not installed on this test host
-      }
-      if (res.status === 3221225506 || (res.status !== 0 && !res.stderr && !res.stdout)) {
-        this.skip(); // Sandbox boundary restriction prevented spawning external Ruby binary
-      }
+      verifyRubyGuardExecutable(this, res);
 
       assert.strictEqual(res.status, 0, `Ruby guard failed unexpectedly: ${res.stderr || res.stdout}`);
     });
@@ -495,12 +511,7 @@ class DefaultFirebaseOptionsStaging {
         googleServicesPath: androidPath,
       });
 
-      if (res.error && res.error.code === 'ENOENT') {
-        this.skip();
-      }
-      if (res.status === 3221225506 || (res.status !== 0 && !res.stderr && !res.stdout)) {
-        this.skip();
-      }
+      verifyRubyGuardExecutable(this, res);
 
       assert.notStrictEqual(res.status, 0);
       assert.match(res.stderr, /must begin with '1:194789753908:android:'/);
@@ -516,12 +527,7 @@ class DefaultFirebaseOptionsStaging {
         googleServicesPath: androidPath,
       });
 
-      if (res.error && res.error.code === 'ENOENT') {
-        this.skip();
-      }
-      if (res.status === 3221225506 || (res.status !== 0 && !res.stderr && !res.stdout)) {
-        this.skip();
-      }
+      verifyRubyGuardExecutable(this, res);
 
       assert.notStrictEqual(res.status, 0);
       assert.match(res.stderr, /does not match mobilesdk_app_id in google-services\.json/);
@@ -536,12 +542,7 @@ class DefaultFirebaseOptionsStaging {
         googleServicesPath: path.join(tempDir, 'nonexistent.json'),
       });
 
-      if (res.error && res.error.code === 'ENOENT') {
-        this.skip();
-      }
-      if (res.status === 3221225506 || (res.status !== 0 && !res.stderr && !res.stdout)) {
-        this.skip();
-      }
+      verifyRubyGuardExecutable(this, res);
 
       assert.notStrictEqual(res.status, 0);
       assert.match(res.stderr, /Staging google-services\.json not found/);

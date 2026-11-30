@@ -1,4 +1,5 @@
 import * as assert from 'assert';
+import { Timestamp } from 'firebase-admin/firestore';
 import {
   classifyFcmError,
   filterTokensForDispatch,
@@ -10,6 +11,10 @@ import {
   TokenEntry,
   MAX_EVENT_AGE_MS,
 } from '../src/notification_helpers';
+import {
+  TTL_SEVEN_DAYS_MS,
+  handleNewChatMessageEvent,
+} from '../src/notifications';
 
 describe('Push Notifications Production Helpers & Reliability Tests', () => {
   const dummyDocRef = (id: string) => ({ id, delete: async () => {} });
@@ -215,5 +220,311 @@ describe('Push Notifications Production Helpers & Reliability Tests', () => {
     assert.strictEqual(isRetryableNotificationError({ code: 'not-found', message: 'User not found' }), false);
     assert.strictEqual(isRetryableNotificationError(new Error('Parent conversation not found')), false);
     assert.strictEqual(isRetryableNotificationError(new Error('No message data found for msg_1')), false);
+  });
+
+  // --------------------------------------------------------------------------
+  // onNewChatMessage Runtime Crash & Emulator Regression Tests
+  // --------------------------------------------------------------------------
+  describe('onNewChatMessage handler & Timestamp regression suite', () => {
+    function createInMemoryFirestore(seed?: {
+      conversations?: Record<string, any>;
+      userTokens?: Record<string, Record<string, any>>;
+    }) {
+      const events: Record<string, any> = {};
+      const conversations = seed?.conversations ?? {};
+      const userTokens = seed?.userTokens ?? {};
+
+      const makeEventRef = (eventId: string) => ({
+        id: eventId,
+        async get() {
+          const data = events[eventId];
+          return {
+            exists: Boolean(data),
+            data: () => (data ? { ...data } : undefined),
+          };
+        },
+        async set(data: Record<string, any>, options?: { merge?: boolean }) {
+          events[eventId] = options?.merge ? { ...(events[eventId] || {}), ...data } : { ...data };
+        },
+        async update(data: Record<string, any>) {
+          if (!events[eventId]) {
+            throw new Error(`Event doc ${eventId} does not exist`);
+          }
+          events[eventId] = { ...events[eventId], ...data };
+        },
+      });
+
+      const firestoreMock: any = {
+        collection(name: string) {
+          if (name === '_function_events') {
+            return { doc: (id: string) => makeEventRef(id) };
+          }
+          if (name === 'conversations') {
+            return {
+              doc: (id: string) => ({
+                async get() {
+                  const data = conversations[id];
+                  return {
+                    exists: Boolean(data),
+                    data: () => (data ? { ...data } : undefined),
+                  };
+                },
+              }),
+            };
+          }
+          if (name === 'users') {
+            return {
+              doc: (uid: string) => ({
+                collection: (sub: string) => {
+                  assert.strictEqual(sub, 'fcmTokens');
+                  const tokensForUser = userTokens[uid] || {};
+                  const docs = Object.entries(tokensForUser).map(([tokId, tokData]) => ({
+                    id: tokId,
+                    data: () => tokData,
+                    ref: {
+                      id: tokId,
+                      async delete() {
+                        delete tokensForUser[tokId];
+                      },
+                    },
+                  }));
+                  return {
+                    async get() {
+                      return {
+                        forEach(cb: (d: any) => void) {
+                          docs.forEach(cb);
+                        },
+                      };
+                    },
+                  };
+                },
+              }),
+            };
+          }
+          throw new Error(`Unexpected collection ${name}`);
+        },
+        async runTransaction(fn: (tx: any) => Promise<any>) {
+          const tx = {
+            get: (ref: any) => ref.get(),
+            set: (ref: any, data: any) => {
+              events[ref.id] = { ...data };
+            },
+            update: (ref: any, data: any) => {
+              events[ref.id] = { ...(events[ref.id] || {}), ...data };
+            },
+          };
+          return fn(tx);
+        },
+      };
+
+      return { firestoreMock, events };
+    }
+
+    const baseContext: any = {
+      eventId: 'evt_test_1',
+      timestamp: '2026-11-27T16:00:00.000Z',
+      params: { conversationId: 'uidA_uidB', messageId: 'msg_1' },
+    };
+
+    it('14. Valid onNewChatMessage input creates expected 7-day Timestamp and uses emulator mock path without calling FCM', async () => {
+      const nowMs = Date.parse('2026-11-27T16:00:01.000Z');
+      const { firestoreMock, events } = createInMemoryFirestore({
+        conversations: {
+          uidA_uidB: {
+            type: 'direct',
+            participantIds: ['uidA', 'uidB'],
+          },
+        },
+        userTokens: {
+          uidB: {
+            dev1: { token: 'demo_fcm_token_b' },
+          },
+        },
+      });
+
+      let externalFcmCalled = false;
+      const snapshot: any = {
+        data: () => ({
+          senderId: 'uidA',
+          senderName: 'Alice',
+          text: 'Hello from RMX1931',
+          type: 'text',
+        }),
+      };
+
+      await handleNewChatMessageEvent(snapshot, baseContext, {
+        firestore: firestoreMock,
+        nowMs,
+        isEmulatorEnv: true,
+        sendMulticast: async () => {
+          externalFcmCalled = true;
+          return { responses: [], successCount: 0, failureCount: 0 } as any;
+        },
+      });
+
+      assert.strictEqual(externalFcmCalled, false, 'External FCM must NOT be invoked in emulator mode');
+      const savedEvent = events['evt_test_1'];
+      assert.ok(savedEvent, 'Event state document must be persisted');
+      assert.strictEqual(savedEvent.state, 'sent');
+      assert.deepStrictEqual(savedEvent.sentTokens, ['demo_fcm_token_b']);
+
+      // Verify Timestamp type, units (milliseconds -> seconds/nanos), and exact 7-day TTL offset
+      assert.ok(savedEvent.expiresAt instanceof Timestamp, 'expiresAt must be a Firestore Timestamp instance');
+      const expectedExpiresMs = nowMs + TTL_SEVEN_DAYS_MS;
+      assert.strictEqual(savedEvent.expiresAt.toMillis(), expectedExpiresMs);
+      assert.strictEqual(savedEvent.expiresAt.seconds, Math.floor(expectedExpiresMs / 1000));
+    });
+
+    it('15. Production mode invokes real sendMulticast path with formatted notification payload', async () => {
+      const nowMs = Date.parse('2026-11-27T16:00:01.000Z');
+      const { firestoreMock, events } = createInMemoryFirestore({
+        conversations: {
+          group_1: {
+            type: 'group',
+            groupName: 'Engineering',
+            participantIds: ['uidA', 'uidB'],
+          },
+        },
+        userTokens: {
+          uidB: {
+            dev1: { token: 'prod_fcm_token_b' },
+          },
+        },
+      });
+
+      const capturedPayloads: any[] = [];
+      const snapshot: any = {
+        data: () => ({
+          senderId: 'uidA',
+          senderName: 'Alice',
+          text: 'Deploy checklist ready',
+          type: 'text',
+        }),
+      };
+      const groupContext: any = {
+        eventId: 'evt_prod_1',
+        timestamp: '2026-11-27T16:00:00.000Z',
+        params: { conversationId: 'group_1', messageId: 'msg_99' },
+      };
+
+      await handleNewChatMessageEvent(snapshot, groupContext, {
+        firestore: firestoreMock,
+        nowMs,
+        isEmulatorEnv: false,
+        sendMulticast: async (msg) => {
+          capturedPayloads.push(msg);
+          return { responses: [{ success: true }], successCount: 1, failureCount: 0 } as any;
+        },
+      });
+
+      assert.strictEqual(capturedPayloads.length, 1);
+      assert.deepStrictEqual(capturedPayloads[0].tokens, ['prod_fcm_token_b']);
+      assert.strictEqual(capturedPayloads[0].notification.title, 'Alice (Engineering)');
+      assert.strictEqual(capturedPayloads[0].notification.body, 'Deploy checklist ready');
+      assert.strictEqual(events['evt_prod_1'].state, 'sent');
+    });
+
+    it('16. Missing or malformed optional notification fields are handled safely without crashing', async () => {
+      const nowMs = Date.parse('2026-11-27T16:00:01.000Z');
+      const { firestoreMock, events } = createInMemoryFirestore({
+        conversations: {
+          uidA_uidB: {
+            type: 'direct',
+            participantIds: 'not_an_array',
+          },
+        },
+      });
+
+      // Missing snapshot data
+      await handleNewChatMessageEvent({ data: () => undefined } as any, baseContext, {
+        firestore: firestoreMock,
+        nowMs,
+        isEmulatorEnv: true,
+      });
+      assert.strictEqual(events['evt_test_1'], undefined);
+
+      // Missing senderId
+      await handleNewChatMessageEvent({ data: () => ({ text: 'No sender' }) } as any, baseContext, {
+        firestore: firestoreMock,
+        nowMs,
+        isEmulatorEnv: true,
+      });
+      assert.strictEqual(events['evt_test_1'], undefined);
+
+      // Malformed optional fields (non-string senderName/text/type and non-array participantIds)
+      await handleNewChatMessageEvent(
+        {
+          data: () => ({
+            senderId: 'uidA',
+            senderName: 12345,
+            text: null,
+            type: { bad: true },
+          }),
+        } as any,
+        baseContext,
+        {
+          firestore: firestoreMock,
+          nowMs,
+          isEmulatorEnv: true,
+        }
+      );
+
+      const finalEvent: any = events['evt_test_1'];
+      assert.ok(finalEvent, 'Malformed optional fields should still complete notification processing');
+      assert.strictEqual(finalEvent.state, 'sent');
+    });
+
+    it('17. Compiled lib/notifications.js works when admin.firestore is bound without .Timestamp (Emulator Proxied simulation)', async () => {
+      // Simulate firebase-tools functionsEmulatorRuntime Proxied.getOriginal binding admin.firestore
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const admin = require('firebase-admin');
+      const boundFirestore = admin.firestore.bind(admin);
+      assert.strictEqual((boundFirestore as any).Timestamp, undefined);
+      assert.strictEqual((boundFirestore as any).FieldValue, undefined);
+
+      // Load compiled CommonJS artifact from functions/lib/notifications.js
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const compiledNotifications = require('../lib/notifications');
+      const nowMs = Date.parse('2026-11-27T16:00:05.000Z');
+      const { firestoreMock, events } = createInMemoryFirestore({
+        conversations: {
+          uidA_uidB: {
+            type: 'direct',
+            participantIds: ['uidA', 'uidB'],
+          },
+        },
+        userTokens: {
+          uidB: {
+            dev1: { token: 'demo_compiled_tok' },
+          },
+        },
+      });
+
+      await compiledNotifications.handleNewChatMessageEvent(
+        {
+          data: () => ({
+            senderId: 'uidA',
+            senderName: 'Alice',
+            text: 'Compiled JS check',
+            type: 'text',
+          }),
+        },
+        {
+          eventId: 'evt_compiled_1',
+          timestamp: '2026-11-27T16:00:00.000Z',
+          params: { conversationId: 'uidA_uidB', messageId: 'msg_compiled_1' },
+        },
+        {
+          firestore: firestoreMock,
+          nowMs,
+          isEmulatorEnv: true,
+        }
+      );
+
+      const savedEvent: any = events['evt_compiled_1'];
+      assert.ok(savedEvent, 'Compiled handler must persist event document');
+      assert.strictEqual(savedEvent.state, 'sent');
+      assert.strictEqual(savedEvent.expiresAt.toMillis(), nowMs + TTL_SEVEN_DAYS_MS);
+    });
   });
 });

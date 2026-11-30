@@ -26,7 +26,10 @@ import {
   parseEventTimestamp,
 } from '../src/presence_helpers';
 
-const PROJECT_ID = 'chat-app-28ac0';
+const PROJECT_ID = process.env.GCLOUD_PROJECT || process.env.FIREBASE_PROJECT || 'demo-chatup';
+const FIRESTORE_PORT = Number(process.env.FIRESTORE_EMULATOR_PORT || 8080);
+const STORAGE_PORT = Number(process.env.STORAGE_EMULATOR_PORT || 9199);
+const DATABASE_PORT = Number(process.env.DATABASE_EMULATOR_PORT || 9000);
 
 describe('Firebase Security Rules Independent Verification Tests', () => {
   let testEnv: RulesTestEnvironment;
@@ -41,17 +44,17 @@ describe('Firebase Security Rules Independent Verification Tests', () => {
       firestore: {
         rules: fs.readFileSync(firestoreRulesPath, 'utf8'),
         host: '127.0.0.1',
-        port: 8080,
+        port: FIRESTORE_PORT,
       },
       storage: {
         rules: fs.readFileSync(storageRulesPath, 'utf8'),
         host: '127.0.0.1',
-        port: 9199,
+        port: STORAGE_PORT,
       },
       database: {
         rules: fs.readFileSync(databaseRulesPath, 'utf8'),
         host: '127.0.0.1',
-        port: 9000,
+        port: DATABASE_PORT,
       },
     });
   });
@@ -1231,7 +1234,7 @@ describe('Firebase Security Rules Independent Verification Tests', () => {
   // Search Rate Limiter Real Concurrency Verification (Section 6)
   it('38. Search Rate Limiter: 20 concurrent requests against Firestore emulator enforce max 15 requests', async () => {
     // Set emulator host for admin sdk
-    process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
+    process.env.FIRESTORE_EMULATOR_HOST = `127.0.0.1:${FIRESTORE_PORT}`;
     if (!admin.apps.length) {
       admin.initializeApp({ projectId: PROJECT_ID });
     }
@@ -1287,7 +1290,7 @@ describe('Firebase Security Rules Independent Verification Tests', () => {
 
   // Legacy Email Migration Audit against Live Firestore Emulator (Section 4)
   it('39. Legacy Email Migration: audit scanner identifies affected docs across batches with zero writes in dry-run', async () => {
-    process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
+    process.env.FIRESTORE_EMULATOR_HOST = `127.0.0.1:${FIRESTORE_PORT}`;
     if (!admin.apps.length) {
       admin.initializeApp({ projectId: PROJECT_ID });
     }
@@ -1346,7 +1349,7 @@ describe('Firebase Security Rules Independent Verification Tests', () => {
 
   // Presence Transaction True Concurrency Verification against Live Firestore Emulator (Section 6)
   it('40. Presence Transaction: true concurrent competing transactions against emulator maintain monotonic order', async () => {
-    process.env.FIRESTORE_EMULATOR_HOST = '127.0.0.1:8080';
+    process.env.FIRESTORE_EMULATOR_HOST = `127.0.0.1:${FIRESTORE_PORT}`;
     if (!admin.apps.length) {
       admin.initializeApp({ projectId: PROJECT_ID });
     }
@@ -2654,6 +2657,210 @@ describe('Firebase Security Rules Independent Verification Tests', () => {
     await assertSucceeds(
       updateDoc(doc(aliceDb, 'conversations', 'group_index8_boundary'), {
         adminIds: ['admin1'],
+      })
+    );
+  });
+
+  // --------------------------------------------------------------------------
+  // Direct Conversation Initial Open & Missing Document Regression Tests
+  // --------------------------------------------------------------------------
+
+  it('83. Participant opening a non-existent direct conversation gets exists=false without Null value PERMISSION_DENIED', async () => {
+    const uidA = 'gx8DJ8yJQNeyQJgol8xWh52Gd8e8';
+    const uidB = 'iwUCxITXrs9Garl4oIl4q5Xnahvk';
+    const convId = `${uidA}_${uidB}`;
+
+    const dbA = testEnv.authenticatedContext(uidA).firestore();
+    const dbB = testEnv.authenticatedContext(uidB).firestore();
+
+    // First participant checks whether the direct conversation exists before creating it
+    const snapA = await assertSucceeds(getDoc(doc(dbA, 'conversations', convId)));
+    assert.strictEqual(snapA.exists(), false);
+
+    // Second participant also checks before creation
+    const snapB = await assertSucceeds(getDoc(doc(dbB, 'conversations', convId)));
+    assert.strictEqual(snapB.exists(), false);
+
+    // Custom UIDs containing underscores also work safely for their participants
+    const underscoreDb = testEnv.authenticatedContext('user_alpha').firestore();
+    const underscoreSnap = await assertSucceeds(
+      getDoc(doc(underscoreDb, 'conversations', 'user_alpha_user_beta'))
+    );
+    assert.strictEqual(underscoreSnap.exists(), false);
+  });
+
+  it('84. First user creates direct conversation after missing-doc check, second user reads it, and both access messages', async () => {
+    const uidA = 'gx8DJ8yJQNeyQJgol8xWh52Gd8e8';
+    const uidB = 'iwUCxITXrs9Garl4oIl4q5Xnahvk';
+    const convId = `${uidA}_${uidB}`;
+
+    const dbA = testEnv.authenticatedContext(uidA).firestore();
+    const dbB = testEnv.authenticatedContext(uidB).firestore();
+
+    // 1. Missing conversation check succeeds
+    const initialSnap = await assertSucceeds(getDoc(doc(dbA, 'conversations', convId)));
+    assert.strictEqual(initialSnap.exists(), false);
+
+    // 2. First user creates the conversation + participant subcollection documents atomically
+    const convRefA = doc(dbA, 'conversations', convId);
+    const batch = writeBatch(dbA);
+    batch.set(convRefA, {
+      type: 'direct',
+      participantIds: [uidA, uidB],
+      createdBy: uidA,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      participants: {
+        [uidA]: { id: uidA, name: 'User A', isOnline: false },
+        [uidB]: { id: uidB, name: 'User B', isOnline: false },
+      },
+      adminIds: [uidA],
+      lastReadAtByUser: {
+        [uidA]: serverTimestamp(),
+      },
+    });
+    batch.set(doc(dbA, 'conversations', convId, 'participants', uidA), {
+      id: uidA,
+      name: 'User A',
+      isOnline: false,
+    });
+    batch.set(doc(dbA, 'conversations', convId, 'participants', uidB), {
+      id: uidB,
+      name: 'User B',
+      isOnline: false,
+    });
+    await assertSucceeds(batch.commit());
+
+    // 3. Second participant reads the newly created conversation
+    const snapB = await assertSucceeds(getDoc(doc(dbB, 'conversations', convId)));
+    assert.strictEqual(snapB.exists(), true);
+    assert.strictEqual(snapB.data()?.type, 'direct');
+
+    // 4. Both participants can read and write messages in the direct conversation
+    await assertSucceeds(
+      setDoc(doc(dbA, 'conversations', convId, 'messages', 'msg_from_a'), {
+        senderId: uidA,
+        senderName: 'User A',
+        text: 'Hello from Device A',
+        type: 'text',
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertSucceeds(
+      setDoc(doc(dbB, 'conversations', convId, 'messages', 'msg_from_b'), {
+        senderId: uidB,
+        senderName: 'User B',
+        text: 'Reply from Device B',
+        type: 'text',
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    const readMsgByA = await assertSucceeds(
+      getDoc(doc(dbA, 'conversations', convId, 'messages', 'msg_from_b'))
+    );
+    const readMsgByB = await assertSucceeds(
+      getDoc(doc(dbB, 'conversations', convId, 'messages', 'msg_from_a'))
+    );
+    assert.strictEqual(readMsgByA.data()?.text, 'Reply from Device B');
+    assert.strictEqual(readMsgByB.data()?.text, 'Hello from Device A');
+  });
+
+  it('85. Unrelated authenticated user and unauthenticated user are denied get on both missing and existing direct conversations', async () => {
+    const uidA = 'gx8DJ8yJQNeyQJgol8xWh52Gd8e8';
+    const uidB = 'iwUCxITXrs9Garl4oIl4q5Xnahvk';
+    const convId = `${uidA}_${uidB}`;
+
+    const dbCharlie = testEnv.authenticatedContext('charlie_outsider').firestore();
+    const dbUnauth = testEnv.unauthenticatedContext().firestore();
+
+    // Missing conversation: unrelated & unauthenticated users are denied
+    await assertFails(getDoc(doc(dbCharlie, 'conversations', convId)));
+    await assertFails(getDoc(doc(dbUnauth, 'conversations', convId)));
+    await assertFails(getDoc(doc(dbCharlie, 'conversations', 'non_existent_group_id')));
+
+    // Create existing direct conversation via security-rules bypass
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'conversations', convId), {
+        type: 'direct',
+        participantIds: [uidA, uidB],
+        createdBy: uidA,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    // Existing conversation & messages: unrelated & unauthenticated users are denied
+    await assertFails(getDoc(doc(dbCharlie, 'conversations', convId)));
+    await assertFails(getDoc(doc(dbUnauth, 'conversations', convId)));
+    await assertFails(getDocs(collection(dbCharlie, 'conversations', convId, 'messages')));
+    await assertFails(getDocs(collection(dbUnauth, 'conversations', convId, 'messages')));
+  });
+
+  it('86. Creating a direct conversation with invalid participant list or overwriting existing conversation is denied', async () => {
+    const uidA = 'gx8DJ8yJQNeyQJgol8xWh52Gd8e8';
+    const uidB = 'iwUCxITXrs9Garl4oIl4q5Xnahvk';
+    const convId = `${uidA}_${uidB}`;
+
+    const dbA = testEnv.authenticatedContext(uidA).firestore();
+    const dbCharlie = testEnv.authenticatedContext('charlie_outsider').firestore();
+
+    // 7. Invalid participant lists:
+    // - 3 participants in a direct conversation
+    await assertFails(
+      setDoc(doc(dbA, 'conversations', convId), {
+        type: 'direct',
+        participantIds: [uidA, uidB, 'charlie_outsider'],
+        createdBy: uidA,
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // - 1 participant in a direct conversation
+    await assertFails(
+      setDoc(doc(dbA, 'conversations', `${uidA}_${uidA}`), {
+        type: 'direct',
+        participantIds: [uidA],
+        createdBy: uidA,
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // - Caller not included in participantIds
+    await assertFails(
+      setDoc(doc(dbCharlie, 'conversations', convId), {
+        type: 'direct',
+        participantIds: [uidA, uidB],
+        createdBy: 'charlie_outsider',
+        createdAt: serverTimestamp(),
+      })
+    );
+
+    // 8. Existing conversation cannot be overwritten by an unauthorized user (or with tampered fields)
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'conversations', convId), {
+        type: 'direct',
+        participantIds: [uidA, uidB],
+        createdBy: uidA,
+        createdAt: serverTimestamp(),
+        participants: {
+          [uidA]: { id: uidA, name: 'User A' },
+          [uidB]: { id: uidB, name: 'User B' },
+        },
+      });
+    });
+
+    // Unauthorized user attempting setDoc overwrite or updateDoc fails
+    await assertFails(
+      setDoc(doc(dbCharlie, 'conversations', convId), {
+        type: 'direct',
+        participantIds: ['charlie_outsider', uidB],
+        createdBy: 'charlie_outsider',
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      updateDoc(doc(dbCharlie, 'conversations', convId), {
+        lastMessage: 'hijacked',
       })
     );
   });

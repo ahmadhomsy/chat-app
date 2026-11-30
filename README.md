@@ -282,7 +282,7 @@ flutter test
 cd functions && npm run build && npm run lint && npm test && cd ..
 
 # 5. Firebase Security Rules & Concurrency Tests against Live Emulators (82 tests)
-cd functions && firebase emulators:exec --project chat-app-28ac0 --only "firestore,storage,database" "npm run test:rules" && cd ..
+cd functions && firebase emulators:exec --project demo-chatup --only "firestore,storage,database" "npm run test:rules" && cd ..
 ```
 
 ---

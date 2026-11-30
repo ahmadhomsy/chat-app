@@ -1,9 +1,11 @@
 import * as assert from 'assert';
+import { FieldValue } from 'firebase-admin/firestore';
 import {
   evaluatePresenceCommit,
   shouldProcessPresenceEvent,
   computeIsOnlineFromConnections,
   parseEventTimestamp,
+  commitUserPresenceTransaction,
 } from '../src/presence_helpers';
 
 describe('Presence Ordering & Concurrency Guard Tests (Phase 4.2 & Phase 4.3 High-Precision)', () => {
@@ -189,6 +191,47 @@ describe('Presence Ordering & Concurrency Guard Tests (Phase 4.2 & Phase 4.3 Hig
       assert.throws(
         () => parseEventTimestamp(Infinity),
         /Invalid timestamp number/
+      );
+    });
+
+    it('14. commitUserPresenceTransaction commits using firebase-admin/firestore FieldValue cleanly', async () => {
+      const updates: Record<string, any> = {};
+      const mockFirestore: any = {
+        collection: (col: string) => ({
+          doc: (id: string) => ({ key: `${col}/${id}` }),
+        }),
+        runTransaction: async (fn: any) => {
+          const tx = {
+            get: async (ref: any) => ({
+              exists: true,
+              data: () => ({ presenceLastEventTimeMicros: 1000 }),
+              ref,
+            }),
+            update: (ref: any, data: any) => {
+              updates[ref.key] = data;
+            },
+          };
+          return fn(tx);
+        },
+      };
+
+      const incoming = parseEventTimestamp('2026-11-21T18:42:15.123456Z');
+      const res = await commitUserPresenceTransaction({
+        firestore: mockFirestore,
+        userId: 'user_emulated',
+        isOnline: true,
+        incomingTimestamp: incoming,
+      });
+
+      assert.strictEqual(res.committed, true);
+      assert.strictEqual(updates['users/user_emulated'].isOnline, true);
+      assert.deepStrictEqual(
+        updates['users/user_emulated'].updatedAt,
+        FieldValue.serverTimestamp()
+      );
+      assert.deepStrictEqual(
+        updates['public_users/user_emulated'].updatedAt,
+        FieldValue.serverTimestamp()
       );
     });
   });

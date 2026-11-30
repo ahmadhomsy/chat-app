@@ -186,9 +186,15 @@ class ChatRemoteDataSourceImpl implements ChatRemoteDataSource {
           .collection('users')
           .doc(currentUserId)
           .get();
+      final rawCurrentName = (currentUserDoc.data()?['name'] as String?)
+          ?.trim();
       final currentUserName =
-          (currentUserDoc.data()?['name'] as String?)?.trim() ?? 'Me';
+          (rawCurrentName != null && rawCurrentName.isNotEmpty)
+          ? rawCurrentName
+          : 'Me';
       final currentUserPhoto = currentUserDoc.data()?['photoUrl'] as String?;
+      final rawOtherName = otherUser.name.trim();
+      final otherUserName = rawOtherName.isNotEmpty ? rawOtherName : 'User';
 
       final now = DateTime.now();
       final conversationModel = ConversationModel(
@@ -206,7 +212,7 @@ class ChatRemoteDataSourceImpl implements ChatRemoteDataSource {
           ),
           otherUser.id: ChatParticipantModel(
             id: otherUser.id,
-            name: otherUser.name,
+            name: otherUserName,
             photoUrl: otherUser.photoUrl,
             isOnline: otherUser.isOnline,
             lastSeen: otherUser.lastSeen,
@@ -232,13 +238,24 @@ class ChatRemoteDataSourceImpl implements ChatRemoteDataSource {
           conversationDoc.collection('participants').doc(otherUser.id),
           ChatParticipantModel(
             id: otherUser.id,
-            name: otherUser.name,
+            name: otherUserName,
             photoUrl: otherUser.photoUrl,
             isOnline: otherUser.isOnline,
             lastSeen: otherUser.lastSeen,
           ).toMap(),
         );
-      await batch.commit();
+      try {
+        await batch.commit();
+      } on FirebaseException catch (e) {
+        // Recover cleanly if the other participant created the conversation concurrently
+        if (e.code == 'permission-denied') {
+          final concurrentSnapshot = await conversationDoc.get();
+          if (concurrentSnapshot.exists) {
+            return ConversationModel.fromFirestore(concurrentSnapshot);
+          }
+        }
+        rethrow;
+      }
       return conversationModel;
     } on FirebaseException catch (e) {
       if (e.code == 'permission-denied') {

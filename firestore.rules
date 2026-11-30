@@ -10,6 +10,20 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    // Checks whether a non-existent conversationId is a deterministic direct pair (<uid1>_<uid2>)
+    // involving the authenticated user (and not a self-pair <uid>_<uid>).
+    // Uses boundary slicing rather than split('_').size() == 2 so custom UIDs containing underscores
+    // remain supported while preventing non-participants from probing arbitrary document IDs.
+    function isDirectConversationIdForAuthUser(conversationId) {
+      return isAuthenticated()
+             && conversationId != request.auth.uid + '_' + request.auth.uid
+             && conversationId.size() > request.auth.uid.size() + 1
+             && (
+               conversationId[0 : request.auth.uid.size() + 1] == request.auth.uid + '_'
+               || conversationId[conversationId.size() - request.auth.uid.size() - 1 : conversationId.size()] == '_' + request.auth.uid
+             );
+    }
+
     function isParticipant(conversationId) {
       return isAuthenticated() &&
         request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
@@ -166,8 +180,17 @@ service cloud.firestore {
 
     // Conversations Collection
     match /conversations/{conversationId} {
-      // Must be an active participant to read the conversation
-      allow read: if isAuthenticated() && request.auth.uid in resource.data.participantIds;
+      // Must be an active participant to read an existing conversation.
+      // Single-document 'get' on a non-existent direct conversation is permitted only when
+      // conversationId encodes request.auth.uid in a direct pair, preventing Null value errors
+      // when checking if a direct chat exists before creating it.
+      allow get: if isAuthenticated()
+                 && (
+                   (resource != null && request.auth.uid in resource.data.participantIds)
+                   || (resource == null && isDirectConversationIdForAuthUser(conversationId))
+                 );
+      allow list: if isAuthenticated()
+                  && request.auth.uid in resource.data.participantIds;
 
       // Creation rules:
       // Direct: exactly 2 participants, deterministic document ID, createdBy is auth user
